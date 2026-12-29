@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
-import { createUsageStore, scanCliHistoryBaseline } from '../lib/usage.mjs';
+import { cleanSuggesterCliHistory, createUsageStore, scanCliHistoryBaseline } from '../lib/usage.mjs';
 import { createPromptSuggestionEngine } from '../lib/engine.mjs';
 import { renderAuxPaneHtml, startSidecarWebUi } from '../lib/web-ui.mjs';
 
@@ -110,6 +110,10 @@ test('createUsageStore records usage, persists across reloads, and reset does no
     assert.equal(reloaded.today.turns, 1);
     assert.equal(reloaded.today.avgInputPerTurn, 4000);
     assert.equal(reloaded.today.cacheHitRate, 80);
+    assert.equal(reloaded.models.length, 2);
+    assert.equal(reloaded.todayModels.length, 1);
+    assert.equal(reloaded.todayModels[0].model, 'gemini-helium-low');
+    assert.equal(reloaded.todayModels[0].turns, 1);
 
     const afterReset = store2.reset();
     assert.equal(afterReset.total.turns, 0);
@@ -195,11 +199,13 @@ test('engine forwards result.usage to onUsage across consecutive suggestion turn
   engine.stop({ terminateAll: true });
 });
 
-test('web UI renders valid inline script and serves usage status & reset endpoint', async () => {
+test('web UI renders valid inline script and serves usage status, reset, and cli clean endpoints', async () => {
   const html = renderAuxPaneHtml({ version: '1.2.2' });
   const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
   assert.equal(scripts.length, 1);
   new Function(scripts[0]);
+  assert.ok(scripts[0].includes('document.hidden'), 'status polling should pause when pane is hidden');
+  assert.ok(scripts[0].includes('visibilitychange'), 'pane should refresh immediately on becoming visible');
 
   const dataDir = makeTempDir('agps-webui-usage-');
   const store = createUsageStore({ dataDir, importBaseline: false });
@@ -215,6 +221,7 @@ test('web UI renders valid inline script and serves usage status & reset endpoin
     token: 'tok-usage',
     version: '1.2.2',
     getStatus: () => ({ settings: { enabled: true, model: 'gemini-helium-low' }, cdp: {}, engine: {}, usage: store.getSummary() }),
+    onCleanCliHistory: () => ({ cleanedCount: 2, freedBytes: 2048, keptCount: 1 }),
     onResetUsage: () => store.reset()
   });
 
@@ -226,6 +233,17 @@ test('web UI renders valid inline script and serves usage status & reset endpoin
     const stJson = await stRes.json();
     assert.equal(stJson.usage.total.turns, 1);
     assert.equal(stJson.usage.total.avgInputPerTurn, 3000);
+    assert.equal(stJson.usage.todayModels.length, 1);
+
+    const cleanRes = await fetch(`http://127.0.0.1:${port}/api/cli/clean`, {
+      method: 'POST',
+      headers: { 'x-sidecar-token': 'tok-usage', 'Content-Type': 'application/json' },
+      body: '{}'
+    });
+    assert.equal(cleanRes.status, 200);
+    const cleanJson = await cleanRes.json();
+    assert.equal(cleanJson.ok, true);
+    assert.equal(cleanJson.cleanedCount, 2);
 
     const rstRes = await fetch(`http://127.0.0.1:${port}/api/usage/reset`, {
       method: 'POST',
@@ -239,6 +257,47 @@ test('web UI renders valid inline script and serves usage status & reset endpoin
   } finally {
     await close();
     fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test('cleanSuggesterCliHistory removes only old prompt-suggestion CLI sessions and preserves normal & recent ones', () => {
+  const cliDir = makeTempDir('agps-cli-clean-');
+  const brainDir = path.join(cliDir, 'brain');
+  const convDir = path.join(cliDir, 'conversations');
+  const presDir = path.join(cliDir, 'presence');
+  fs.mkdirSync(convDir, { recursive: true });
+  fs.mkdirSync(presDir, { recursive: true });
+
+  try {
+    const oldTime = new Date(Date.now() - 10 * 60 * 1000);
+    const newerTime = new Date(Date.now() - 5 * 60 * 1000);
+
+    writeTranscript(brainDir, 'agps-old-1', [{ prompt: '下一句提示词预测器', model: 'gemini-helium-low' }]);
+    fs.writeFileSync(path.join(convDir, 'agps-old-1.db'), 'x'.repeat(1024));
+    fs.writeFileSync(path.join(presDir, 'agps-old-1.lock'), 'lock');
+    fs.utimesSync(path.join(brainDir, 'agps-old-1', '.system_generated', 'logs', 'transcript.jsonl'), oldTime, oldTime);
+
+    writeTranscript(brainDir, 'agps-recent-1', [{ prompt: '下一句提示词预测器', model: 'gemini-helium-low' }]);
+    fs.writeFileSync(path.join(convDir, 'agps-recent-1.db'), 'y'.repeat(512));
+    fs.utimesSync(path.join(brainDir, 'agps-recent-1', '.system_generated', 'logs', 'transcript.jsonl'), newerTime, newerTime);
+
+    writeTranscript(brainDir, 'normal-cli-1', [{ prompt: '普通 CLI 任务对话', model: 'gemini-4-neon-medium' }]);
+    fs.writeFileSync(path.join(convDir, 'normal-cli-1.db'), 'z'.repeat(2048));
+    fs.utimesSync(path.join(brainDir, 'normal-cli-1', '.system_generated', 'logs', 'transcript.jsonl'), oldTime, oldTime);
+
+    const res = cleanSuggesterCliHistory({ cliDir, keepRecent: 1, minAgeMs: 60 * 1000 });
+    assert.equal(res.cleanedCount, 1);
+    assert.equal(res.keptCount, 1);
+    assert.ok(res.freedBytes >= 1024);
+
+    assert.equal(fs.existsSync(path.join(brainDir, 'agps-old-1')), false, 'old suggester brain dir should be removed');
+    assert.equal(fs.existsSync(path.join(convDir, 'agps-old-1.db')), false, 'old suggester db should be removed');
+    assert.equal(fs.existsSync(path.join(presDir, 'agps-old-1.lock')), false, 'old suggester lock should be removed');
+    assert.equal(fs.existsSync(path.join(brainDir, 'agps-recent-1')), true, 'most recent suggester session should be kept');
+    assert.equal(fs.existsSync(path.join(brainDir, 'normal-cli-1')), true, 'normal CLI session must NEVER be touched');
+    assert.equal(fs.existsSync(path.join(convDir, 'normal-cli-1.db')), true, 'normal CLI db must NEVER be touched');
+  } finally {
+    fs.rmSync(cliDir, { recursive: true, force: true });
   }
 });
 

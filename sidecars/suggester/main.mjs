@@ -1,7 +1,7 @@
 import { readFileSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { createSettingsStore } from '../../lib/settings.mjs';
-import { createUsageStore } from '../../lib/usage.mjs';
+import { cleanSuggesterCliHistory, createUsageStore } from '../../lib/usage.mjs';
 import { createPromptSuggestionEngine } from '../../lib/engine.mjs';
 import { createCdpHost } from '../../lib/cdp-host.mjs';
 import { createLauncherController } from '../../lib/launcher.mjs';
@@ -77,6 +77,7 @@ export async function startSidecar() {
     onClearCache: () => {
       engine.clearCache();
     },
+    onCleanCliHistory: () => cleanSuggesterCliHistory({ keepRecent: 1 }),
     onResetUsage: () => usage.reset(),
     onRelaunch: () => launcher.scheduleRelaunch({ reason: 'manual' })
   }).catch(() => async () => {});
