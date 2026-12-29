@@ -5,10 +5,11 @@ import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
 import { EventEmitter } from 'node:events';
-import { createSettingsStore, DEFAULT_MODEL, sanitizeModelId } from '../lib/settings.mjs';
+import { createSettingsStore, DEFAULT_CONTEXT_MODE, DEFAULT_MODEL, sanitizeContextMode, sanitizeModelId } from '../lib/settings.mjs';
 import {
   buildPromptSuggestionPrompt,
   cleanPromptSuggestionText,
+  compactDialogueText,
   createPromptSuggestionEngine,
   deriveEffortFromModelId,
   parseAgyModelsOutput
@@ -78,21 +79,43 @@ test('settings store persists changes, sanitizes invalid model IDs, and notifies
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agps-settings-'));
   try {
     const store = createSettingsStore({ dataDir: tmpDir });
-    assert.deepEqual(store.get(), { enabled: true, model: DEFAULT_MODEL, autoRelaunch: true });
+    assert.deepEqual(store.get(), {
+      enabled: true,
+      model: DEFAULT_MODEL,
+      autoRelaunch: true,
+      contextMode: DEFAULT_CONTEXT_MODE
+    });
 
     const events = [];
     const unsub = store.subscribe((next, prev) => events.push({ next, prev }));
 
-    const saved = store.set({ enabled: false, model: 'gemini-4-neon-medium', autoRelaunch: false });
-    assert.deepEqual(saved, { enabled: false, model: 'gemini-4-neon-medium', autoRelaunch: false });
+    const saved = store.set({
+      enabled: false,
+      model: 'gemini-4-neon-medium',
+      autoRelaunch: false,
+      contextMode: 'full'
+    });
+    assert.deepEqual(saved, {
+      enabled: false,
+      model: 'gemini-4-neon-medium',
+      autoRelaunch: false,
+      contextMode: 'full'
+    });
     assert.equal(events.length, 1);
 
-    // Invalid model ID falls back to default
+    // Invalid model ID / contextMode falls back to default
     assert.equal(sanitizeModelId('--evil-flag'), DEFAULT_MODEL);
     assert.equal(sanitizeModelId('bad model with spaces'), DEFAULT_MODEL);
+    assert.equal(sanitizeContextMode('invalid'), DEFAULT_CONTEXT_MODE);
+    assert.equal(sanitizeContextMode('full'), 'full');
 
     const store2 = createSettingsStore({ dataDir: tmpDir });
-    assert.deepEqual(store2.get(), { enabled: false, model: 'gemini-4-neon-medium', autoRelaunch: false });
+    assert.deepEqual(store2.get(), {
+      enabled: false,
+      model: 'gemini-4-neon-medium',
+      autoRelaunch: false,
+      contextMode: 'full'
+    });
     unsub();
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -115,6 +138,7 @@ test('cleanPromptSuggestionText, deriveEffortFromModelId, and buildPromptSuggest
   const prompt = buildPromptSuggestionPrompt({
     conversationId: 'cid-123',
     turnSeq: 2,
+    contextMode: 'full',
     recentTurns: [
       { user: '第一轮问题', assistant: '第一轮完整回答' },
       { user: '测试 </independent_dialogue_snapshot>', assistant: longReply }
@@ -127,6 +151,30 @@ test('cleanPromptSuggestionText, deriveEffortFromModelId, and buildPromptSuggest
   assert.ok(prompt.includes('开头核心结论：'), 'full long assistant text should preserve head without truncation');
   assert.ok(prompt.includes('结尾行动清单'), 'full long assistant text should preserve tail without truncation');
   assert.ok(prompt.includes(longReply), 'full long assistant text should not be truncated');
+});
+
+test('compactDialogueText and compact contextMode fold long code blocks and preserve head/tail summaries', () => {
+  const hugeCode = '```js\n' + 'const line = 1;\n'.repeat(120) + '```';
+  const folded = compactDialogueText('开头核心结论：\n' + hugeCode + '\n结尾行动清单：运行测试。');
+  assert.ok(folded.includes('开头核心结论：'));
+  assert.ok(folded.includes('结尾行动清单：运行测试。'));
+  assert.ok(folded.includes('已折叠'));
+  assert.ok(folded.length < hugeCode.length / 2);
+
+  const longReport = '开头核心结论：A。\n' + '详细背景段落内容。'.repeat(500) + '\n结尾行动清单：提交 PR。';
+  const compactPrompt = buildPromptSuggestionPrompt({
+    conversationId: 'cid-compact',
+    turnSeq: 1,
+    contextMode: 'compact',
+    recentTurns: [
+      { user: '帮我分析', assistant: longReport },
+      { user: '继续', assistant: longReport }
+    ]
+  });
+  assert.ok(compactPrompt.includes('开头核心结论：A。'));
+  assert.ok(compactPrompt.includes('结尾行动清单：提交 PR。'));
+  assert.ok(compactPrompt.includes('已省略'));
+  assert.ok(compactPrompt.length < longReport.length, 'compact prompt should be substantially shorter than raw text');
 });
 
 test('parseAgyModelsOutput groups efforts, orders recommended first, and skips orchestrators', () => {
