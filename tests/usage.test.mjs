@@ -123,13 +123,14 @@ test('createUsageStore records usage, persists across reloads, and reset does no
   }
 });
 
-test('engine forwards result.usage to onUsage for both warmup and suggestion turns', async () => {
+test('engine forwards result.usage to onUsage across consecutive suggestion turns', async () => {
   const recorded = [];
   const children = [];
   const engine = createPromptSuggestionEngine({
     getConfig: () => ({ enabled: true, model: 'gemini-helium-low' }),
     resolveBin: () => '/usr/local/bin/agy',
     onUsage: (entry) => recorded.push(entry),
+    idleTimeoutMs: 0,
     spawnImpl: () => {
       const c = createMockChild();
       children.push(c);
@@ -137,7 +138,7 @@ test('engine forwards result.usage to onUsage for both warmup and suggestion tur
     }
   });
 
-  const promise = engine.suggestWithMeta({
+  const p1 = engine.suggestWithMeta({
     fingerprint: 'fp-usage-1',
     conversationId: 'conv-1',
     scopeId: 'scope-1',
@@ -153,27 +154,39 @@ test('engine forwards result.usage to onUsage for both warmup and suggestion tur
     JSON.stringify({
       event: 'result',
       result: {
-        response: 'READY',
-        usage: { input_tokens: 18000, cache_read_tokens: 0, output_tokens: 12 }
+        response: '顺便帮我提交 PR',
+        usage: { input_tokens: 18000, cache_read_tokens: 0, output_tokens: 24 }
       }
     }) + '\n'
   );
+
+  const r1 = await p1;
+  assert.equal(r1.completed, true);
+  assert.equal(r1.suggestion, '顺便帮我提交 PR');
+
+  const p2 = engine.suggestWithMeta({
+    fingerprint: 'fp-usage-2',
+    conversationId: 'conv-1',
+    scopeId: 'scope-1',
+    lastUser: '顺便帮我提交 PR',
+    lastAssistant: '已提交 PR。'
+  });
   child.stdout.emit(
     'data',
     JSON.stringify({
       event: 'result',
       result: {
-        response: '顺便帮我提交 PR',
+        response: '帮我看一下 CI 状态',
         usage: { input_tokens: 1500, cache_read_tokens: 17500, output_tokens: 30 }
       }
     }) + '\n'
   );
 
-  const res = await promise;
-  assert.equal(res.completed, true);
-  assert.equal(res.suggestion, '顺便帮我提交 PR');
+  const r2 = await p2;
+  assert.equal(r2.completed, true);
+  assert.equal(r2.suggestion, '帮我看一下 CI 状态');
   assert.equal(recorded.length, 2);
-  assert.equal(recorded[0].isWarmup, true);
+  assert.equal(recorded[0].isWarmup, false);
   assert.equal(recorded[0].model, 'gemini-helium-low');
   assert.equal(recorded[0].usage.input_tokens, 18000);
   assert.equal(recorded[1].isWarmup, false);

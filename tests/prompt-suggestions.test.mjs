@@ -221,7 +221,6 @@ test('engine lazy-starts on first request with plan+sandbox flags, handles rotat
   assert.ok(workerA.args.includes('--sandbox'), 'agy should be launched with --sandbox');
   assert.ok(workerA.args.includes('--disable-slash-commands'));
   workerA.emitStdout({ event: 'init' });
-  workerA.emitStdout({ event: 'result', result: { response: 'OK' } });
   assert.equal(engine.getStatus().warmed, true);
 
   workerA.emitStdout({ event: 'result', result: { response: '运行全部测试' } });
@@ -249,7 +248,6 @@ test('engine lazy-starts on first request with plan+sandbox flags, handles rotat
   assert.equal(spawned.length, 2);
   const workerB = spawned[1];
   workerB.emitStdout({ event: 'init' });
-  workerB.emitStdout({ event: 'result', result: { response: 'OK' } });
   workerB.emitStdout({ event: 'result', result: { response: '提交文档更新' } });
   const r2 = await p2;
   assert.deepEqual(r2, { completed: true, suggestion: '提交文档更新' });
@@ -279,7 +277,6 @@ test('engine lazy-starts on first request with plan+sandbox flags, handles rotat
   const workerC = spawned[2];
   assert.equal(workerC.args[workerC.args.indexOf('--model') + 1], 'gemini-4-hydrogen-low');
   workerC.emitStdout({ event: 'init' });
-  workerC.emitStdout({ event: 'result', result: { response: 'OK' } });
 
   // Switching model while running (idle after p3) stops workerC cleanly without eager respawn
   workerC.emitStdout({ event: 'result', result: { response: '推送到远端' } });
@@ -309,7 +306,6 @@ test('engine lazy-starts on first request with plan+sandbox flags, handles rotat
   });
   assert.equal(spawned2.length, 1);
   spawned2[0].emitStdout({ event: 'init' });
-  spawned2[0].emitStdout({ event: 'result', result: { response: 'OK' } });
   spawned2[0].emitStdout({ event: 'result', result: { response: '继续下一步' } });
   assert.deepEqual(await q1, { completed: true, suggestion: '继续下一步' });
   assert.equal(engine2.getStatus().running, true);
@@ -325,6 +321,81 @@ test('engine lazy-starts on first request with plan+sandbox flags, handles rotat
 
   engine.stop({ terminateAll: true });
   workerC.finishExit(0, 'SIGTERM');
+});
+
+test('engine merges system instruction into first turn and auto-stops after idleTimeoutMs', async () => {
+  const spawned = [];
+  const engine = createPromptSuggestionEngine({
+    getConfig: () => ({ enabled: true, model: 'gemini-helium-low' }),
+    resolveBin: () => '/usr/local/bin/agy',
+    idleTimeoutMs: 60,
+    stopKillTimeoutMs: 40,
+    restartGraceMs: 15,
+    spawnImpl: (bin, args) => {
+      const c = createMockChild(bin, args);
+      spawned.push(c);
+      return c;
+    }
+  });
+
+  // Turn 1: sends merged system instruction + snapshot directly without a standalone warmup round-trip
+  const p1 = engine.suggestWithMeta({
+    fingerprint: 'fp-idle-1',
+    conversationId: 'conv-idle-opt-1',
+    scopeId: 'scope-1',
+    lastUser: '优化完成了吗',
+    lastAssistant: '已经完成优化。'
+  });
+  assert.equal(spawned.length, 1);
+  const w1 = spawned[0];
+  w1.emitStdout({ event: 'init' });
+  assert.equal(w1.written.length, 1, 'first request should be dispatched immediately without standalone warmup');
+  const firstPayload = JSON.parse(w1.written[0]).message.content;
+  assert.ok(firstPayload.includes('下一句提示词预测器'), 'turn 1 must include system instruction');
+  assert.ok(firstPayload.includes('已经完成优化。'), 'turn 1 must include dialogue snapshot');
+
+  w1.emitStdout({ event: 'result', result: { response: '跑一下全部测试' } });
+  assert.deepEqual(await p1, { completed: true, suggestion: '跑一下全部测试' });
+
+  // Turn 2 on same worker: must NOT repeat system instruction
+  const p2 = engine.suggestWithMeta({
+    fingerprint: 'fp-idle-2',
+    conversationId: 'conv-idle-opt-1',
+    scopeId: 'scope-1',
+    lastUser: '跑一下全部测试',
+    lastAssistant: '全部通过。'
+  });
+  assert.equal(w1.written.length, 2);
+  const secondPayload = JSON.parse(w1.written[1]).message.content;
+  assert.ok(!secondPayload.includes('下一句提示词预测器'), 'turn 2 should not repeat system instruction');
+  w1.emitStdout({ event: 'result', result: { response: '同步到 Fork' } });
+  assert.deepEqual(await p2, { completed: true, suggestion: '同步到 Fork' });
+  assert.equal(engine.getStatus().running, true);
+
+  // Idle timeout expires -> worker stops gracefully
+  await wait(100);
+  assert.deepEqual(w1.signals, ['SIGTERM']);
+  w1.finishExit(0, 'SIGTERM');
+  assert.equal(engine.getStatus().running, false);
+
+  // Subsequent turn after idle stop spawns a fresh worker and re-injects system instruction
+  const p3 = engine.suggestWithMeta({
+    fingerprint: 'fp-idle-3',
+    conversationId: 'conv-idle-opt-2',
+    scopeId: 'scope-2',
+    lastUser: '下一步做什么',
+    lastAssistant: '可以发布了。'
+  });
+  assert.equal(spawned.length, 2);
+  const w2 = spawned[1];
+  w2.emitStdout({ event: 'init' });
+  const freshPayload = JSON.parse(w2.written[0]).message.content;
+  assert.ok(freshPayload.includes('下一句提示词预测器'), 'fresh worker turn 1 must re-inject system instruction');
+  w2.emitStdout({ event: 'result', result: { response: '打个 tag 发布' } });
+  assert.deepEqual(await p3, { completed: true, suggestion: '打个 tag 发布' });
+
+  engine.stop({ terminateAll: true });
+  w2.finishExit(0, 'SIGTERM');
 });
 
 test('cdp-host target filters, binding bridge, settings sync, and clean stop', async () => {
