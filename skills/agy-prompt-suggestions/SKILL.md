@@ -14,10 +14,16 @@ description: 管理 Antigravity「输入框下一句预测（Agy Prompt Suggesti
   ```json
   {
     "enabled": true,
+    "provider": "agy",
     "model": "gemini-4-hydrogen-low",
+    "localBaseUrl": "http://127.0.0.1:18800/v1",
+    "localModel": "",
+    "localFallbackToAgy": false,
+    "contextMode": "compact",
     "autoRelaunch": true
   }
   ```
+- 用量统计持久化：`~/.gemini/antigravity/plugin_data/agy-prompt-suggestions/usage.json`（按今日 / 累计 / 模型统计，含单轮均值与缓存命中率）
 - 调试端口文件：
   - macOS：`~/Library/Application Support/Antigravity/DevToolsActivePort`
   - Linux：`${XDG_CONFIG_HOME:-~/.config}/Antigravity/DevToolsActivePort`
@@ -33,10 +39,11 @@ description: 管理 Antigravity「输入框下一句预测（Agy Prompt Suggesti
 node --version; which agy || ls -la "$HOME/.local/bin/agy"; cat "$HOME/Library/Application Support/Antigravity/DevToolsActivePort" 2>/dev/null || echo "NO_CDP_PORT"; cat "$HOME/.gemini/antigravity/plugin_data/agy-prompt-suggestions/settings.json" 2>/dev/null || echo "DEFAULT_SETTINGS"
 ```
 
-### 2. 查看可选模型并切换预测模型
+### 2. 查看可选模型并切换推理后端 / 模型
 
-1. 运行 `agy models` 查看当前账号可用的模型 ID（例如 `gemini-4-hydrogen-low`、`gemini-4-neon-medium`）。
-2. 更新 `~/.gemini/antigravity/plugin_data/agy-prompt-suggestions/settings.json` 中的 `"model"` 字段。Sidecar 会在 3 秒内自动检测文件变更并停止旧进程，新模型将在下次预测时按需生效（也可在右侧「下一句预测」Sidecar 面板直接点选）。
+1. **`agy CLI` 模式**（`"provider": "agy"`）：运行 `agy models` 查看当前账号可用的模型 ID（例如 `gemini-helium-low`、`gemini-4-hydrogen-low`），更新 `settings.json` 的 `"model"` 字段（或直接在右侧面板选择）。
+2. **本地 OpenAI 兼容 LLM 模式**（`"provider": "local"`，零 Antigravity 额度消耗）：支持本机 Splash（默认 `http://127.0.0.1:18800/v1`，自动探测运行时端口）、Ollama（`11434`）与 LM Studio（`1234`）。`"localModel"` 留空时自动选用服务端首个已加载模型；可选开启 `"localFallbackToAgy": true` 在本地服务未启动时自动回退到 `agy CLI`。
+3. **上下文模式**：`"contextMode"` 支持 `"compact"`（默认，保留头尾要点并折叠超长代码块）与 `"full"`（不截断）。Sidecar 会在 3 秒内自动检测配置变更生效。
 
 ### 3. 暂停或恢复预测
 
@@ -46,5 +53,5 @@ node --version; which agy || ls -la "$HOME/.local/bin/agy"; cat "$HOME/Library/A
 
 - **未出现 Ghost Text**：确认 `DevToolsActivePort` 存在且端口可访问 `http://127.0.0.1:<port>/json/list`；若未开启调试端口，提示用户使用 `open -a Antigravity --args --remote-debugging-port=0`（macOS）重启客户端，或启用已托管调试端口的插件。
 - **后台预测无响应**：确认 `agy models` 可正常返回且当前账号已登录。
-- **清理后台 CLI 落盘记录**：预测进程会在 `~/.gemini/antigravity-cli` 记录历史会话，可运行 `agy conversations list` 查看并用 `agy conversations clean` 清理。
+- **清理后台 CLI 落盘记录**：`agy CLI` 模式的预测进程会在 `~/.gemini/antigravity-cli` 记录历史会话，可在右侧面板点击「清理 CLI 记录」仅删除预测器产生的旧会话（不碰正常 CLI 对话，也不丢失 `usage.json` 统计）。
 - **运行自检测试**：在插件目录运行 `npm run check && npm test`。

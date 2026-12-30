@@ -72,7 +72,8 @@ export async function startSidecar() {
         powertoolsInstalled: launcher.isPowertoolsInstalled()
       }
     }),
-    onListModels: ({ force }) => engine.listModels({ force }),
+    onListModels: ({ force, provider }) => engine.listModels({ force, provider }),
+    onTestLocalLlm: ({ baseUrl }) => engine.testLocalConnection({ baseUrl }),
     onSetSettings: (patch) => settings.set(patch),
     onClearCache: () => {
       engine.clearCache();

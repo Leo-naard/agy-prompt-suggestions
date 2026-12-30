@@ -5,7 +5,16 @@ import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
 import { EventEmitter } from 'node:events';
-import { createSettingsStore, DEFAULT_CONTEXT_MODE, DEFAULT_MODEL, sanitizeContextMode, sanitizeModelId } from '../lib/settings.mjs';
+import {
+  createSettingsStore,
+  DEFAULT_CONTEXT_MODE,
+  DEFAULT_MODEL,
+  DEFAULT_PROVIDER,
+  sanitizeContextMode,
+  sanitizeModelId,
+  sanitizeProvider
+} from '../lib/settings.mjs';
+import { DEFAULT_LOCAL_BASE_URL } from '../lib/local-llm.mjs';
 import {
   buildPromptSuggestionPrompt,
   cleanPromptSuggestionText,
@@ -81,7 +90,11 @@ test('settings store persists changes, sanitizes invalid model IDs, and notifies
     const store = createSettingsStore({ dataDir: tmpDir });
     assert.deepEqual(store.get(), {
       enabled: true,
+      provider: DEFAULT_PROVIDER,
       model: DEFAULT_MODEL,
+      localBaseUrl: DEFAULT_LOCAL_BASE_URL,
+      localModel: '',
+      localFallbackToAgy: false,
       autoRelaunch: true,
       contextMode: DEFAULT_CONTEXT_MODE
     });
@@ -91,28 +104,42 @@ test('settings store persists changes, sanitizes invalid model IDs, and notifies
 
     const saved = store.set({
       enabled: false,
+      provider: 'local',
       model: 'gemini-4-neon-medium',
+      localBaseUrl: 'http://127.0.0.1:11434',
+      localModel: 'qwen3:8b',
+      localFallbackToAgy: true,
       autoRelaunch: false,
       contextMode: 'full'
     });
     assert.deepEqual(saved, {
       enabled: false,
+      provider: 'local',
       model: 'gemini-4-neon-medium',
+      localBaseUrl: 'http://127.0.0.1:11434/v1',
+      localModel: 'qwen3:8b',
+      localFallbackToAgy: true,
       autoRelaunch: false,
       contextMode: 'full'
     });
     assert.equal(events.length, 1);
 
-    // Invalid model ID / contextMode falls back to default
+    // Invalid model ID / contextMode / provider falls back to default
     assert.equal(sanitizeModelId('--evil-flag'), DEFAULT_MODEL);
     assert.equal(sanitizeModelId('bad model with spaces'), DEFAULT_MODEL);
     assert.equal(sanitizeContextMode('invalid'), DEFAULT_CONTEXT_MODE);
     assert.equal(sanitizeContextMode('full'), 'full');
+    assert.equal(sanitizeProvider('unknown'), DEFAULT_PROVIDER);
+    assert.equal(sanitizeProvider('local'), 'local');
 
     const store2 = createSettingsStore({ dataDir: tmpDir });
     assert.deepEqual(store2.get(), {
       enabled: false,
+      provider: 'local',
       model: 'gemini-4-neon-medium',
+      localBaseUrl: 'http://127.0.0.1:11434/v1',
+      localModel: 'qwen3:8b',
+      localFallbackToAgy: true,
       autoRelaunch: false,
       contextMode: 'full'
     });
